@@ -1,0 +1,67 @@
+# Local development stack — mirrors production structure
+# API + Postgres + Redis + Prometheus (so you see metrics locally too)
+
+services:
+
+  # ── Your application ──────────────────────────────────
+  api:
+    build:
+      context: .
+      target: final
+    ports:
+      - "3000:3000"
+    environment:
+      DB_HOST:     postgres
+      DB_PORT:     5432
+      DB_NAME:     taskapp
+      DB_USER:     postgres
+      DB_PASSWORD: devpassword
+      REDIS_HOST:  redis
+      NODE_ENV:    development
+    depends_on:
+      postgres:
+        condition: service_healthy    # wait for Postgres to be READY, not just started
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── PostgreSQL ────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: devpassword
+      POSTGRES_DB:       taskapp
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"           # expose for local DB client (TablePlus, DBeaver)
+    healthcheck:
+      test:     ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout:  3s
+      retries:  5
+
+  # ── Redis ─────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test:     ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout:  3s
+      retries:  5
+
+  # ── Prometheus (local preview of Topic 8) ─────────────
+  prometheus:
+    image: prom/prometheus:latest
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus-local.yml:/etc/prometheus/prometheus.yml
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.retention.time=1d'
+
+volumes:
+  pgdata:

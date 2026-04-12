@@ -1,0 +1,22 @@
+{
+  "name": "taskapp",
+  "version": "1.0.0",
+  "description": "DevOps capstone — production-grade Task API",
+  "main": "app.js",
+  "scripts": {
+    "start":     "node app.js",
+    "dev":       "node --watch app.js",
+    "test":      "node tests/api.test.js",
+    "db:migrate":"node db/migrate.js"
+  },
+  "dependencies": {
+    "express":    "^4.18.2",
+    "pg":         "^8.11.0",
+    "redis":      "^4.6.0",
+    "prom-client":"^15.0.0",
+    "morgan":     "^1.10.0"
+  },
+  "devDependencies": {
+    "node-fetch": "^3.3.0"
+  }
+}
