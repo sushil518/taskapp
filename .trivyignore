@@ -1,0 +1,5 @@
+# CVEs accepted with documented justification
+# Format: CVE-ID  # reason  # expires: YYYY-MM-DD
+
+# Example (remove if not applicable):
+# CVE-2023-XXXXX  # No fix available upstream. Mitigated by network policy. # expires: 2026-06-01
