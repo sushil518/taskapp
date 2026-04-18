@@ -1,0 +1,152 @@
+# ci.yml — runs on every pull request targeting main
+# Purpose: catch problems BEFORE they reach main
+# If any job fails, the PR cannot be merged (branch protection enforces this)
+
+name: CI — pull request checks
+
+on:
+  pull_request:
+    branches: [main]
+
+# Cancel in-progress runs if a new commit is pushed to the same PR
+# Saves compute minutes — no point finishing a stale run
+concurrency:
+  group: ci-${{ github.head_ref }}
+  cancel-in-progress: true
+
+jobs:
+
+  # ── Job 1: Security gates (Topic 9) ─────────────────────
+  # Run security checks FIRST — fastest feedback on the most critical issues
+  security-gates:
+    name: Security gates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0      # full history needed for secret scanning
+
+      # Gate 1: scan for accidentally committed secrets
+      - name: Secret scan (TruffleHog)
+        uses: trufflesecurity/trufflehog@main
+        with:
+          path: ./
+          base: ${{ github.event.pull_request.base.sha }}
+          head: ${{ github.event.pull_request.head.sha }}
+          extra_args: --only-verified
+
+      # Gate 2: static code analysis for security vulnerabilities
+      - name: SAST scan (Semgrep)
+        uses: returntocorp/semgrep-action@v1
+        with:
+          config: >-
+            p/owasp-top-ten
+            p/nodejs
+            p/secrets
+
+      # Gate 3: dependency vulnerability scan
+      - name: Install Trivy
+        run: |
+          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh \
+            | sh -s -- -b /usr/local/bin v0.50.0
+
+      - name: Dependency scan (Trivy)
+        run: |
+          trivy fs \
+            --exit-code 1 \
+            --severity HIGH,CRITICAL \
+            --scanners vuln \
+            --ignorefile .trivyignore \
+            .
+
+  # ── Job 2: Tests ─────────────────────────────────────────
+  # Run in parallel with security-gates — both must pass for PR to merge
+  test:
+    name: Run tests
+    runs-on: ubuntu-latest
+
+    # Spin up a real Postgres for integration tests
+    # This is the same DB engine as production — no mocks
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB:       taskapp_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'           # cache node_modules between runs
+
+      - name: Install dependencies
+        run: npm ci              # ci = clean install, reproducible
+
+      - name: Run database migration
+        run: node db/migrate.js
+        env:
+          DB_HOST:     localhost
+          DB_PORT:     5432
+          DB_NAME:     taskapp_test
+          DB_USER:     postgres
+          DB_PASSWORD: testpassword
+
+      - name: Start API server
+        run: node app.js &       # run in background
+        env:
+          DB_HOST:     localhost
+          DB_PORT:     5432
+          DB_NAME:     taskapp_test
+          DB_USER:     postgres
+          DB_PASSWORD: testpassword
+          PORT:        3000
+
+      - name: Wait for API to be ready
+        run: |
+          for i in $(seq 1 15); do
+            curl -sf http://localhost:3000/health && break
+            echo "Waiting for API... attempt $i"
+            sleep 2
+          done
+
+      - name: Run tests
+        run: npm test
+        env:
+          DB_HOST:     localhost
+          DB_PORT:     5432
+          DB_NAME:     taskapp_test
+          DB_USER:     postgres
+          DB_PASSWORD: testpassword
+
+  # ── Job 3: Docker build check ────────────────────────────
+  # Verify the Dockerfile builds successfully on every PR
+  # (don't push the image yet — that happens on merge to main)
+  docker-build-check:
+    name: Docker build check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image (no push)
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: false
+          tags: taskapp:pr-${{ github.event.pull_request.number }}
+          cache-from: type=gha     # GitHub Actions cache — speeds up rebuilds
+          cache-to:   type=gha,mode=max
